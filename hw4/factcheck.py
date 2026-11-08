@@ -462,11 +462,87 @@ class EntailmentFactChecker(FactChecker):
         return answer
 
 
-        
+WORD_NUMBERS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "ten": "10", "eleven": "11", "twelve": "12", "dozen": "12", "half": "0.5",
+}
+
+GENERIC_Q_WORDS = frozenset(stem(w) for w in """
+report record document date period figure total number amount
+percent percentage proportion share rate estimate announce describe
+compare comparison available apply applied measure measured
+status cited stated claim claimed initial latest
+""".split())
+
+CONCEPT_MAP = {
+    stem("spent"): [stem("cost")],
+    stem("paid"): [stem("cost"), stem("reimbursement"), stem("pay")],
+    stem("makes"): [stem("compensation"), stem("pay"), stem("salary"), stem("earn")],
+    stem("salary"): [stem("pay"), stem("earn")],
+    stem("shut"): [stem("closed"), stem("close"), stem("withdrawing"), stem("policy")],
+    stem("housed"): [stem("homelessness"),  stem("census")],
+    stem("size"): [stem("angular")],
+    stem("fire"): [stem("ignite"), stem("temperature")],
+    stem("irs"): [stem("tax"), stem("taxes")],
+    stem("banned"): [stem("restriction")],
+    stem("bans"): [stem("legislation"), stem("treat")],
+}
+
+def question_tokens(text: str) -> set:
+    base = content_tokens(text)
+    normalized = set()
+    for t in base:
+        normalized.add(WORD_NUMBERS.get(t, t))
+    return normalized
+
+def expand_claim_tokens(tokens: set) -> set:
+    expanded = set(tokens)
+    for t in list(tokens):
+        if t in CONCEPT_MAP:
+            expanded.update(CONCEPT_MAP[t])
+    return expanded
 
 class QuestionDecompositionFactChecker:
     """Part 3: select two distinct IDs from candidates containing id/question."""
 
     def select_questions(self, claim: str, candidates: List[dict]) -> List[str]:
         # TODO: Return the IDs of two complementary verification questions.
-        raise NotImplementedError("Complete Part 3")
+        
+        if len(candidates) <2:
+            return  [c["id"] for c in candidates]
+
+        claim_basis = question_tokens(claim)
+        claim_increased = expand_claim_tokens(claim_basis)
+        q_sets = [question_tokens(c["question"]) for c in candidates]
+
+        indiv_scores = []
+        for q_tokens in q_sets:
+            intersecion = q_tokens & claim_increased
+            foreing = q_tokens - claim_increased - GENERIC_Q_WORDS
+
+            recall= len(intersecion)/max(len(claim_basis),1)
+            prec = len(intersecion)/max(len(q_tokens),1)
+            foreing_ratio = len(foreing)/max(len(q_tokens),1)
+            score = recall + 0.50* prec -0.2 *foreing_ratio
+            indiv_scores.append(score)
+
+        best_par = (0,1)
+        best_score = -float("inf")
+
+        n = len(candidates)
+        for i in range(n):
+            for j in range(i+1, n):
+                qi, qj = q_sets[i], q_sets[j]
+
+                pair_matched = (qi|qj) & claim_increased
+                coverage_score = len(pair_matched) / max(1, len(claim_basis))
+                pair_score = coverage_score + indiv_scores[i] + indiv_scores[j] 
+                if pair_score > best_score:
+                    best_score = pair_score
+                    best_par = (i,j)
+        
+        best_candidates =[candidates[best_par[0]]["id"],candidates[best_par[1]]["id"] ]
+        return best_candidates
+
+
