@@ -1,0 +1,98 @@
+================================================================================
+PLAN DE IMPLEMENTACIÓN - FASE 2 (PARTE 2): EntailmentFactChecker
+Archivo objetivo: d:\ML-AI\nlp\hw4\factcheck.py
+================================================================================
+
+1. OBJETIVO Y RESTRICCIONES DE LA PARTE 2
+--------------------------------------------------------------------------------
+- Método a completar:
+  EntailmentFactChecker.predict(self, fact: str, passages: List[dict]) -> str
+- Salida requerida:
+  "Supported" o "Refuted"
+- Datos de entrada en Parte 2:
+  El script factchecking_main.py filtra los pasajes con nli_passages(),
+  exponiendo tanto la pregunta como la respuesta de cada pasaje:
+    * "question" / "title": texto de la pregunta.
+    * "answer" / "text": texto de la respuesta.
+    * "boolean_explanation": explicación de la respuesta booleana (si existe).
+    * "answer_type": "Extractive", "Abstractive", "Boolean" o "Unanswerable".
+- Modelo NLI provisto:
+  MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli envuelto en self.ent_model
+  (instancia de EntailmentModel, max_length=256).
+  Devuelve probabilidades {"entailment": float, "contradiction": float, "neutral": float}.
+- Reglas críticas del curso:
+  * Presupuesto estricto de máximo 7 pares (premise, hypothesis) por reclamo:
+    hasta 6 elementos individuales (self.max_nli_evidence) y 1 bundle opcional.
+    Exceder 7 pares en cualquier reclamo anula toda la Parte 2 (0 puntos).
+  * No llamar al modelo subyacente directamente ni reiniciar el presupuesto
+    dentro de predict().
+  * Meta de puntaje completo (Full Credit): Macro-F1 >= 0.82.
+  * Límite de tiempo de ejecución: 300 segundos en CPU (< 6 GB de RAM).
+
+2. CONSTRUCCIÓN Y SELECCIÓN DE PREMISAS (Q+A)
+--------------------------------------------------------------------------------
+Para cada reclamo (fact, passages):
+
+a) Formateo de cada pasaje:
+   - Utilizar qa_text(p) que construye:
+     "Question: <question>\nAnswer: <answer + boolean_explanation>"
+   - Separar pasajes respondibles (not is_unanswerable(p)) de los Unanswerable.
+   - Eliminar duplicados exactos de qa_text(p) manteniendo el orden original
+     (y priorizando por solapamiento léxico con fact si hubiera más de 6).
+
+b) Respeto estricto del presupuesto (<= 7 pares por reclamo):
+   - Seleccionar hasta k = min(len(valid_premises), self.max_nli_evidence, 6)
+     premisas individuales:
+       indiv_premises = valid_premises[:k]
+   - Si k >= 2, construir 1 premisa adicional concatenada (bundle) que une las
+     premisas individuales:
+       bundle_premise = "\n\n".join(indiv_premises)
+     Esto permite al modelo NLI razonar sobre hechos distribuidos en múltiples
+     preguntas (ej. comparar cifras de dos años distintos o sumar partes).
+   - Realizar UNA sola llamada por lotes:
+       all_premises = indiv_premises + ([bundle_premise] if len(indiv_premises) > 1 else [])
+       results = self.ent_model.check_entailments(all_premises, fact)
+     Total garantizado: máximo 6 + 1 = 7 pares.
+
+3. AGREGACIÓN DE PROBABILIDADES NLI Y SEÑALES DE APOYO
+--------------------------------------------------------------------------------
+A partir de la lista de diccionarios devuelta por check_entailments():
+
+a) Señales del modelo NLI (DeBERTa-v3):
+   - indiv_results: probabilidades de cada pasaje individual.
+   - bundle_result: probabilidades de la premisa combinada (o del único pasaje
+     si solo hay 1).
+   - Estadísticos clave:
+     * bundle_ent = bundle_result["entailment"]
+     * bundle_con = bundle_result["contradiction"]
+     * max_ent = max(r["entailment"] for r in indiv_results)
+     * max_con = max(r["contradiction"] for r in indiv_results)
+     * mean_ent = promedio de "entailment" en indiv_results
+     * mean_con = promedio de "contradiction" en indiv_results
+
+b) Combinación con señales léxicas/numéricas ligeras (de Parte 1):
+   - Aprovechar number_match_features(fact, joined_answer) y
+     passage_signal_features(fact, passages) como desempate cuando el modelo NLI
+     tiene incertidumbre (alta probabilidad "neutral"):
+     * Penalizar cuando existe discrepancia numérica clara (quant_mismatch) o
+       marcadores explícitos de refutación (refute_cues / bool_no_ratio).
+     * Reforzar cuando coinciden las cifras (quant_match_ratio) y respuestas
+       afirmativas (bool_yes_ratio).
+
+4. REGLA DE DECISIÓN Y VALIDACIÓN
+--------------------------------------------------------------------------------
+1. Calcular un score de soporte vs. contradicción combinando:
+   - (bundle_ent - bundle_con)
+   - (max_ent - max_con)
+   - (mean_ent - mean_con)
+   - Señales de respaldo/refutación de números y pasajes.
+2. Retornar SUPPORTED si score >= umbral, o REFUTED en caso contrario.
+3. Verificación local:
+   - Prueba rápida:
+     python factchecking_main.py --mode entailment --max_examples 10
+   - Evaluación completa (260 ejemplos):
+     python factchecking_main.py --mode entailment
+   - Comprobar que jamás se exceda el presupuesto de 7 pares y que el Macro-F1
+     supere con holgura el objetivo de 0.82 dentro del límite de 300 segundos.
+================================================================================
+

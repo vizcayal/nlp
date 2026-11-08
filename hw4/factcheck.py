@@ -390,8 +390,79 @@ class EntailmentFactChecker(FactChecker):
 
     def predict(self, fact: str, passages: List[dict]) -> str:
         # TODO: Score Q+A premises with self.ent_model; return Supported or Refuted.
-        raise NotImplementedError("Complete Part 2")
+        valid_passages = [pas for pas in passages if not is_unanswerable(pas)]
+        if not valid_passages:
+            return REFUTED
+        
+        unique_set = set()
+        unique_qa = []
+        for pas in valid_passages:
+            text=qa_text(pas).strip()
+            if text and text not in unique_set:
+                unique_set.add(text)
+                unique_qa.append(text)
+        
+        if not unique_qa:
+                return REFUTED
+            
+        
+        limit = min(self.max_nli_evidence,6)
+        if len(unique_qa) > limit:
+            unique_qa.sort(key= lambda q: overlap_calc(fact,q), reverse = True)
+        
+        premises = unique_qa[:limit]
 
+        if len(premises)==1:
+            bundle_score = self.ent_model.check_entailment(premises[0],fact)
+            indiv_scores= [bundle_score]
+        else:
+            bundle = "\n\n".join(premises)
+            bundle_score = self.ent_model.check_entailment(bundle, fact)
+            bundle_diff = abs(bundle_score["entailment"] - bundle_score["contradiction"])
+
+            if len(bundle.split()) <= 150 and bundle_diff >= 0.75:
+                indiv_scores = [bundle_score]
+            else:
+                indiv_limit = min(len(premises), self.max_nli_evidence, 4)
+                indiv_scores = self.ent_model.check_entailments(
+                    premises[:indiv_limit], fact, batch_size=2
+                )
+        
+        
+        bundle_entailment = bundle_score["entailment"]
+        bundle_contradiction = bundle_score["contradiction"]
+
+        #max_entailment = max(r["entailment"] for r in indiv_scores)
+        #max_contradiction = max(r["contradiction"] for r in indiv_scores)
+
+        #mean_entailment = sum(r["entailment"] for r in indiv_scores)/len(indiv_scores)
+        #mean_contradiction = sum(r["contradiction"] for r in indiv_scores)/len(indiv_scores)
+
+        joined_anwsers = " ".join(answer_text(p) for p in valid_passages)
+        #number_features = number_match_features(fact, joined_anwsers)
+        #signal_features = passage_signal_features(fact, passages)
+
+        neural_score =  ((bundle_entailment - bundle_contradiction) 
+        #+ (max_entailment-max_contradiction) 
+        #+ 0.5* (mean_entailment - mean_contradiction)
+        )
+
+        # lexic_score =(0.25 * number_features["quant_match_ratio"] 
+        # + 0.20 * signal_features["bool_yes_ratio"]
+        # - 0.35 * number_features["quant_mismatch"]
+        # - 0.30 * signal_features["bool_no_ratio"]
+        # - 0.20 * min(signal_features["refute_cues"], 2.0))
+
+        total_score = neural_score #+lexic_score
+        if total_score>0:
+            answer = SUPPORTED
+        else:
+            answer = REFUTED
+        
+        return answer
+
+
+        
 
 class QuestionDecompositionFactChecker:
     """Part 3: select two distinct IDs from candidates containing id/question."""

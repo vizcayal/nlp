@@ -1,0 +1,99 @@
+================================================================================
+PLAN DE IMPLEMENTACIÓN - FASE 3 (PARTE 3): QuestionDecompositionFactChecker
+Archivo objetivo: d:\ML-AI\nlp\hw4\factcheck.py
+================================================================================
+
+1. OBJETIVO Y RESTRICCIONES DE LA PARTE 3
+--------------------------------------------------------------------------------
+- Método a completar:
+  QuestionDecompositionFactChecker.select_questions(
+      self, claim: str, candidates: List[dict]
+  ) -> List[str]
+- Datos de entrada en Parte 3:
+  * claim: string con el reclamo a verificar.
+  * candidates: lista de 6 diccionarios, cada uno con:
+      - "id": identificador único de la pregunta (ej. "Q1" .. "Q6").
+      - "question": texto de la pregunta candidata.
+- Salida requerida:
+  Lista con exactamente 2 IDs distintos pertenecientes a candidates
+  (ej. ["Q2", "Q6"]).
+- Reglas del curso:
+  * Evaluado sobre 64 tareas en data/questions_dev.jsonl (128 preguntas gold).
+  * Meta de puntaje completo (Full Credit): Selection F1 >= 0.70 (al menos
+    90 de 128 preguntas gold seleccionadas correctamente).
+  * Límite de tiempo de ejecución: 60 segundos en CPU.
+  * Prohibido hardcodear reclamos, usar posiciones fijas de candidatos o acceder
+    a las respuestas gold.
+
+2. ESTRUCTURA DEL PROBLEMA EN data/questions_dev.jsonl
+--------------------------------------------------------------------------------
+Cada menú de 6 preguntas candidatas presenta el siguiente patrón:
+1. Distractores de otro tema (3 o 4 candidatas):
+   - Pertenecen a otro reclamo distinto que comparte el mismo menú.
+   - Tienen muy bajo solapamiento léxico y conceptual con el claim actual.
+2. Candidatas del mismo tema del reclamo (2 o 3 candidatas):
+   - Dos (2) son las preguntas gold_ids: cubren de forma complementaria los dos
+     hechos centrales, las dos entidades comparadas, los dos años/fechas o el
+     numerador y denominador de una proporción en el claim.
+   - Una (1) es una pregunta distractora del mismo tema ("pregunta trampa"):
+     menciona entidades del claim pero pregunta por un atributo ajeno que no
+     está en el claim (ej. "tyre warranty", "withdrawals", "experienced nurse",
+     "vacant", "camera equipment", "interest rate") o presupone como verdadero
+     todo el claim para preguntar algo secundario.
+
+3. DISEÑO ALGORÍTMICO EN 3 PASOS
+--------------------------------------------------------------------------------
+
+Paso 1: Normalización y Expansión Conceptual (question_tokens)
+  - Reutilizar tokenize() y stem() de la Parte 1.
+  - Unificar números escritos en texto con dígitos (WORD_NUMBERS: "one"->"1",
+    "two"->"2", "three"->"3", "five"->"5", "six"->"6", "eight"->"8",
+    "ten"->"10", "eleven"->"11", "half"->"0.5", "per cent"/"percentage"->"percent").
+  - Expandir equivalencias de verificación frecuentes (CONCEPT_MAP):
+    * costos/gastos: spent, paid, cost, price, bill, expenditure
+    * ingresos/salarios: salary, pay, makes, earn, compensation, wage
+    * cierres/bajas: shut, shuts, shutdown, closed, withdrawing
+    * vivienda/población: housed, roof, homelessness, population, residents
+    * comparaciones físicas/técnicas: size -> angular; catch fire -> ignite,
+      temperature; stem -> science, technology, engineering, math.
+
+Paso 2: Puntaje Individual por Pregunta S_indiv(q_i | claim)
+  Para cada candidata q_i:
+  a) Relevancia con el claim (+):
+     - Cantidad y proporción de tokens de contenido (y números) del claim
+       presentes en q_i, ponderando más los tokens específicos (IDF sobre las
+       6 candidatas).
+  b) Penalización por palabras intrusas / off-aspect (-):
+     - Fracción de tokens de contenido de q_i que NO aparecen en el claim ni en
+       sus expansiones conceptuales (penaliza distractores del mismo tema que
+       introducen conceptos ajenos como "tyre", "withdrawals", "camera", etc.).
+  c) Penalización por presuposición (-):
+     - Penalizar preguntas que dan por asumido todo el reclamo (ej. frases como
+       "alleged in the claim") o que meten ambos lados de una comparación para
+       preguntar por una tercera variable ajena.
+
+Paso 3: Puntaje de Pareja Complementaria S_pair(q_i, q_j | claim)
+  Evaluar los 15 pares posibles (q_i, q_j) con i < j:
+  a) Suma de puntajes individuales:
+     S_indiv(q_i) + S_indiv(q_j)
+  b) Cobertura conjunta del claim (Complementary Coverage) (+):
+     - Cantidad de tokens y números del claim cubiertos por la UNIÓN de ambas
+       preguntas (tokens(q_i) U tokens(q_j)).
+     - Bono de complementariedad cuando q_i cubre tokens del claim que q_j no
+       cubre, y viceversa (evita elegir dos preguntas redundantes si falta
+       cubrir la otra mitad del claim).
+  c) Bono por estructura paralela / comparativa (Parallel Pair Bonus) (+):
+     - Cuando q_i y q_j comparten la misma plantilla gramatical (alta similitud
+       entre sí) y se diferencian exactamente en dos entidades, años o cifras
+       que aparecen en el claim (ej. 2010 vs 2018, Sony vs Microsoft, branches
+       vs ATMs, New York vs Montana/Nebraska).
+
+4. VALIDACIÓN Y VERIFICACIÓN LOCAL
+--------------------------------------------------------------------------------
+- Retornar [candidates[best_i]["id"], candidates[best_j]["id"]].
+- Ejecutar:
+    python question_decomposition_main.py
+- Verificar 0 respuestas inválidas, tiempo < 60 segundos y Question-selection
+  F1 >= 0.70 (meta: >= 90/128 preguntas correctas).
+================================================================================
+
